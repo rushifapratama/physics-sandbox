@@ -1,270 +1,261 @@
-// Tumbleworks physics: a small verlet engine written for this game, no library.
-// A body is a few point masses (particles) held together by distance links.
-// Boxes and beams are rigid because their corner particles are cross-braced;
-// ropes are chains of loose links; wheels and balls are single heavy particles.
-// Collisions are circle-vs-circle between particles, circle-vs-segment against
-// every rigid edge, and particle-vs-ground/walls, with a little friction so
-// things stack instead of sliding forever.
-import { FIELD, GRAVITY, DRAG, SUBSTEPS, ITERATIONS } from './config.js';
+// Tumbleworks — hand-written verlet physics engine. No library.
+// Particles carry a position and their previous position; velocity is
+// implicit (position minus previous position). Links are distance
+// constraints solved by relaxation. Bodies are groups of particles.
+var Tumble = (typeof globalThis !== 'undefined' ? globalThis.Tumble : null) || (globalThis.Tumble = {});
 
-let nextId = 1;
+Tumble.createEngine = function createEngine() {
+  return { particles: [], links: [], bodies: [] };
+};
 
-export function createParticle(x, y, radius, mass) {
-  return {
-    id: nextId++,
-    x,
-    y,
-    ox: x,
-    oy: y,
-    r: radius,
-    inv: mass > 0 ? 1 / mass : 0, // 0 inverse mass = pinned in place
-    body: null,
-  };
-}
+Tumble.createParticle = function createParticle(engine, x, y, radius, invMass) {
+  const p = { x: x, y: y, px: x, py: y, r: radius, inv: invMass };
+  engine.particles.push(p);
+  return p;
+};
 
-/** A distance link between two particles. `stiff` 1 is rigid; lower is springy. `slack` means it only pulls when stretched (a rope). `surface` marks links that act as collision surfaces; the box diagonals are bracing only. */
-export function createLink(a, b, stiff, slack) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  return { a, b, rest: Math.hypot(dx, dy), stiff, slack: Boolean(slack), surface: true };
-}
+Tumble.createLink = function createLink(engine, a, b, stiffness) {
+  const rest = Math.hypot(b.x - a.x, b.y - a.y);
+  const link = { a: a, b: b, rest: rest, stiff: stiffness };
+  engine.links.push(link);
+  return link;
+};
 
-export function createEngine() {
-  return {
-    particles: [],
-    links: [],
-    bodies: [],
-    gravity: GRAVITY,
-    wind: 0, // px/s^2 sideways push; 0 is calm air
-    time: 0,
-  };
-}
-
-export function addBody(engine, body) {
-  body.id = nextId++;
-  for (const p of body.particles) {
-    p.body = body;
-    engine.particles.push(p);
-  }
-  for (const l of body.links) engine.links.push(l);
+Tumble.addBody = function addBody(engine, body) {
   engine.bodies.push(body);
+  body.sleeping = false;
+  body.particles.forEach(function (p) { p.body = body; });
+  // A new part wakes the scene, so it can land on — and disturb — a
+  // settled stack instead of hovering over frozen bodies.
+  for (const other of engine.bodies) {
+    if (other !== body) other.sleeping = false;
+  }
   return body;
-}
+};
 
-export function removeBody(engine, body) {
-  engine.bodies = engine.bodies.filter((b) => b !== body);
+Tumble.removeBody = function removeBody(engine, body) {
+  engine.bodies = engine.bodies.filter(function (b) { return b !== body; });
   const keep = new Set();
-  for (const b of engine.bodies) for (const p of b.particles) keep.add(p);
-  engine.particles = engine.particles.filter((p) => keep.has(p));
-  engine.links = engine.links.filter((l) => keep.has(l.a) && keep.has(l.b));
-}
+  engine.bodies.forEach(function (b) { b.particles.forEach(function (p) { keep.add(p); }); });
+  engine.particles = engine.particles.filter(function (p) { return keep.has(p); });
+  engine.links = engine.links.filter(function (l) { return keep.has(l.a) && keep.has(l.b); });
+};
 
-/** The rigid rectangle a box or plank is made of: 4 corner particles, 4 edges and 2 diagonals. */
-export function boxParticles(cx, cy, w, h, cornerRadius, mass, angle) {
-  const hw = w / 2;
-  const hh = h / 2;
-  const cos = Math.cos(angle || 0);
-  const sin = Math.sin(angle || 0);
-  const corners = [
-    [-hw, -hh],
-    [hw, -hh],
-    [hw, hh],
-    [-hw, hh],
-  ].map(([lx, ly]) => createParticle(cx + lx * cos - ly * sin, cy + lx * sin + ly * cos, cornerRadius, mass / 4));
-  const links = [];
-  // Four edges plus two diagonals: the diagonals brace the box against
-  // shearing. They are NOT collision surfaces (see below): a diagonal runs
-  // at 45 degrees through the box, and its push has a large sideways
-  // component that feeds a rocking stack.
-  const pairs = [[0, 1], [1, 2], [2, 3], [3, 0], [0, 2], [1, 3]];
-  for (const [i, j] of pairs) links.push(createLink(corners[i], corners[j], 1, false));
-  links[4].surface = false;
-  links[5].surface = false;
-  return { particles: corners, links };
-}
+// Speed of one particle in px per substep.
+Tumble.particleSpeed = function particleSpeed(p) {
+  return Math.hypot(p.x - p.px, p.y - p.py);
+};
 
-/** A beam: two end particles joined by one rigid link, drawn as a thick plank. */
-export function beamParticles(x1, y1, x2, y2, mass) {
-  const a = createParticle(x1, y1, 7, mass / 2);
-  const b = createParticle(x2, y2, 7, mass / 2);
-  return { particles: [a, b], links: [createLink(a, b, 1, false)] };
-}
-
-function solveLink(link) {
-  const { a, b } = link;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const dist = Math.hypot(dx, dy) || 0.0001;
-  if (link.slack && dist <= link.rest) return; // a rope never pushes
-  const diff = ((dist - link.rest) / dist) * link.stiff;
-  const total = a.inv + b.inv;
-  if (total === 0) return;
-  const fa = (a.inv / total) * diff;
-  const fb = (b.inv / total) * diff;
-  a.x += dx * fa;
-  a.y += dy * fa;
-  b.x -= dx * fb;
-  b.y -= dy * fb;
-}
-
-function collideGround(p) {
-  const floor = FIELD.floor;
-  if (p.y + p.r > floor) {
-    p.y = floor - p.r;
-    // Land, don't bounce: kill most of the downward speed and bleed off the
-    // sideways slide, or a stack of boxes shivers forever on its own feet.
-    const vy = p.y - p.oy;
-    p.oy = p.y + vy * 0.15;
-    const vx = (p.x - p.ox) * 0.8;
-    p.ox = p.x - vx;
-  }
-  if (p.y - p.r < 0) {
-    p.y = p.r;
-    p.oy = p.y + (p.y - p.oy) * -0.3;
-  }
-  if (p.x - p.r < 0) {
-    p.x = p.r;
-    p.ox = p.x + (p.x - p.ox) * -0.4;
-  }
-  if (p.x + p.r > FIELD.width) {
-    p.x = FIELD.width - p.r;
-    p.ox = p.x + (p.x - p.ox) * -0.4;
-  }
-}
-
-function collidePair(a, b) {
-  // Pinned anchors (inv 0) are fixed points for links, not physical
-  // obstacles: a wheel rolling past a ramp pin must not be launched by it.
-  if (a.inv === 0 || b.inv === 0) return 0;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const min = a.r + b.r;
-  const d2 = dx * dx + dy * dy;
-  if (d2 >= min * min || d2 === 0) return 0;
-  const dist = Math.sqrt(d2);
-  const total = a.inv + b.inv;
-  if (total === 0) return 0;
-  // Damp the approach: a pure position correction feeds energy into a
-  // stack every pass, so killing the closing velocity makes the contact
-  // dead instead of springy. (Killing the post-push velocity too made the
-  // bridge's swinging wrecker go wild, so only the approach is damped.)
-  const nx = dx / dist;
-  const ny = dy / dist;
-  const rvx = (b.x - b.ox) - (a.x - a.ox);
-  const rvy = (b.y - b.oy) - (a.y - a.oy);
-  const vn = rvx * nx + rvy * ny;
-  if (vn < 0) {
-    const j = -vn / total;
-    a.ox += nx * j * a.inv;
-    a.oy += ny * j * a.inv;
-    b.ox -= nx * j * b.inv;
-    b.oy -= ny * j * b.inv;
-  }
-  const push = (min - dist) / dist;
-  const fa = (a.inv / total) * push;
-  const fb = (b.inv / total) * push;
-  a.x -= dx * fa;
-  a.y -= dy * fa;
-  b.x += dx * fb;
-  b.y += dy * fb;
-  return min - dist; // how deep the overlap was, for the thud sound
-}
-
-/** Push a particle out of a rigid edge (a box side or a beam) treated as a capsule. */
-function collideSegment(p, a, b) {
-  const abx = b.x - a.x;
-  const aby = b.y - a.y;
-  const len2 = abx * abx + aby * aby;
-  if (len2 === 0) return 0;
-  let t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2;
-  t = Math.max(0, Math.min(1, t));
-  const cx = a.x + abx * t;
-  const cy = a.y + aby * t;
-  const dx = p.x - cx;
-  const dy = p.y - cy;
-  // The edge is the line between two corner particles of radius 7, so its
-  // surface sits 7 px off the line: a particle of radius r rests with its
-  // centre r + 7 px from the line. (r + 4 let boxes sink 3 px into each
-  // other, so a stack rested on two round corner particles — a ball on a
-  // ball — and any sideways nudge grew until the stack exploded.)
-  const min = p.r + 7;
-  const d2 = dx * dx + dy * dy;
-  if (d2 >= min * min || d2 === 0) return 0;
-  const dist = Math.sqrt(d2);
-  // Damp the approach, as in collidePair.
-  const nx = dx / dist;
-  const ny = dy / dist;
-  const evx = (a.x - a.ox) * (1 - t) + (b.x - b.ox) * t;
-  const evy = (a.y - a.oy) * (1 - t) + (b.y - b.oy) * t;
-  const vn = (p.x - p.ox - evx) * nx + (p.y - p.oy - evy) * ny;
-  if (vn < 0) {
-    p.ox += nx * vn;
-    p.oy += ny * vn;
-  }
-  const push = (min - dist) / dist;
-  p.x += dx * push;
-  p.y += dy * push;
-  return min - dist;
-}
-
-/** Advance the world by `dt` seconds (fixed 1/60 s from the game loop). */
-export function stepEngine(engine, dt, onImpact) {
-  const h = dt / SUBSTEPS;
-  for (let s = 0; s < SUBSTEPS; s += 1) {
-    const g = engine.gravity * h * h;
-    const w = engine.wind * h * h;
-    for (const p of engine.particles) {
-      if (p.inv === 0) continue;
-      const vx = (p.x - p.ox) * DRAG;
-      const vy = (p.y - p.oy) * DRAG;
-      p.ox = p.x;
-      p.oy = p.y;
-      p.x += vx + w;
-      p.y += vy + g;
-    }
-    for (let i = 0; i < ITERATIONS; i += 1) {
-      for (const l of engine.links) solveLink(l);
-      for (const p of engine.particles) collideGround(p);
-      const ps = engine.particles;
-      for (let a = 0; a < ps.length; a += 1) {
-        for (let b = a + 1; b < ps.length; b += 1) {
-          const depth = collidePair(ps[a], ps[b]);
-          if (depth > 6 && onImpact) onImpact(depth, (ps[a].x + ps[b].x) / 2, (ps[a].y + ps[b].y) / 2);
-        }
-      }
-      // Rigid edges push stray particles out so boxes stack instead of sinking.
-      // Pinned particles (pin anchors) are skipped: they sit exactly on the
-      // bodies they hold and must never be shoved out of them.
-      for (const body of engine.bodies) {
-        if (body.kind !== 'box' && body.kind !== 'beam') continue;
-        for (const l of body.links) {
-          if (l.stiff !== 1 || !l.surface) continue;
-          for (const p of engine.particles) {
-            if (p.body === body || p.inv === 0) continue;
-            collideSegment(p, l.a, l.b);
-          }
-        }
-      }
-    }
-    engine.time += h;
-  }
-}
-
-/** Speed of a particle in px/s, for tumble scoring. The displacement is per
- *  substep, so the factor is 60 frames/s times SUBSTEPS substeps/frame. */
-export function particleSpeed(p) {
-  const vx = (p.x - p.ox) * 60 * SUBSTEPS;
-  const vy = (p.y - p.oy) * 60 * SUBSTEPS;
-  return Math.hypot(vx, vy);
-}
-
-/** Centre of a body, for labels and the score. */
-export function bodyCentre(body) {
-  let x = 0;
-  let y = 0;
+// Fastest particle speed of a body.
+Tumble.bodySpeed = function bodySpeed(body) {
+  let top = 0;
   for (const p of body.particles) {
-    x += p.x;
-    y += p.y;
+    const s = Tumble.particleSpeed(p);
+    if (s > top) top = s;
   }
-  return { x: x / body.particles.length, y: y / body.particles.length };
+  return top;
+};
+
+function integrate(engine, cfg) {
+  for (const p of engine.particles) {
+    if (p.inv === 0) continue;
+    // Sleeping bodies are frozen: they settled and stay put until woken
+    // by a hit, a shake, or a new part. This is what keeps a stack of
+    // boxes standing in an engine with no static friction.
+    if (p.body && p.body.sleeping) continue;
+    const vx = (p.x - p.px) * cfg.DAMPING;
+    const vy = (p.y - p.py) * cfg.DAMPING;
+    p.px = p.x;
+    p.py = p.y;
+    p.x += vx;
+    p.y += vy + cfg.GRAVITY;
+  }
 }
+
+// Wake a sleeping body when an awake particle hits it, so a dropped
+// ball or a falling domino sets a settled stack moving again. The
+// threshold sits just above REST_SPEED: a tipping domino moves slowly,
+// but a merely creeping stack stays below it and stays asleep.
+function wakeOnHit(a, b) {
+  if (a.body && a.body.sleeping && b.body && !b.body.sleeping && Tumble.particleSpeed(b) > 1) {
+    a.body.sleeping = false;
+  }
+  if (b.body && b.body.sleeping && a.body && !a.body.sleeping && Tumble.particleSpeed(a) > 1) {
+    b.body.sleeping = false;
+  }
+}
+
+function solveLinks(engine) {
+  for (const l of engine.links) {
+    const dx = l.b.x - l.a.x;
+    const dy = l.b.y - l.a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist === 0) continue;
+    // A sleeping endpoint does not move: the awake one takes the whole
+    // correction, and a link between two sleeping bodies is already at
+    // rest. Otherwise the solver drifts sleeping particles apart from
+    // their previous positions, which becomes a huge velocity on wake.
+    const aSleep = !!(l.a.body && l.a.body.sleeping);
+    const bSleep = !!(l.b.body && l.b.body.sleeping);
+    if (aSleep && bSleep) continue;
+    const total = l.a.inv + l.b.inv;
+    if (total === 0) continue;
+    const diff = ((dist - l.rest) / dist) * l.stiff;
+    let wa = l.a.inv / total;
+    let wb = l.b.inv / total;
+    if (aSleep) { wa = 0; wb = 1; }
+    if (bSleep) { wa = 1; wb = 0; }
+    l.a.x += dx * diff * wa;
+    l.a.y += dy * diff * wa;
+    l.b.x -= dx * diff * wb;
+    l.b.y -= dy * diff * wb;
+  }
+}
+
+function collideBounds(engine, cfg) {
+  const f = cfg.FIELD;
+  for (const p of engine.particles) {
+    if (p.inv === 0) continue;
+    // Sleeping particles stay where they are; moving them here would
+    // stale their previous position and launch them on wake.
+    if (p.body && p.body.sleeping) continue;
+    // Floor: rest on it, lose a touch of horizontal speed to friction.
+    if (p.y + p.r > f.floor) {
+      p.y = f.floor - p.r;
+      p.px = p.x - (p.x - p.px) * 0.97;
+    }
+    // Ceiling.
+    if (p.y - p.r < 0) p.y = p.r;
+    // Side walls.
+    if (p.x - p.r < f.wall) {
+      p.x = f.wall + p.r;
+      p.px = p.x;
+    }
+    if (p.x + p.r > f.width - f.wall) {
+      p.x = f.width - f.wall - p.r;
+      p.px = p.x;
+    }
+  }
+}
+
+function collideParticles(engine) {
+  const ps = engine.particles;
+  for (let i = 0; i < ps.length; i += 1) {
+    for (let j = i + 1; j < ps.length; j += 1) {
+      const a = ps[i];
+      const b = ps[j];
+      const total = a.inv + b.inv;
+      if (total === 0) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const min = a.r + b.r;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= min * min || d2 === 0) continue;
+      const dist = Math.sqrt(d2);
+      // A sleeping body only moves for a real hit; a slow resting
+      // contact leaves it frozen and the other side takes the whole
+      // correction, so no velocity is stored up for its wake.
+      wakeOnHit(a, b);
+      let wa = a.inv / total;
+      let wb = b.inv / total;
+      if (a.body && a.body.sleeping) { wa = 0; wb = 1; }
+      if (b.body && b.body.sleeping) { wa = 1; wb = 0; }
+      if (a.body && a.body.sleeping && b.body && b.body.sleeping) continue;
+      const push = (min - dist) / dist;
+      a.x -= dx * push * wa;
+      a.y -= dy * push * wa;
+      b.x += dx * push * wb;
+      b.y += dy * push * wb;
+      // Friction: damp the relative tangential velocity so stacked boxes
+      // grip instead of creeping sideways. In verlet, velocity is
+      // (pos - prev), so the previous positions are adjusted. Capped by
+      // mu * |normal velocity| plus a small static term, so a resting
+      // contact holds and a fast slide still slides.
+      const rvx = (a.x - a.px) - (b.x - b.px);
+      const rvy = (a.y - a.py) - (b.y - b.py);
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const vn = rvx * nx + rvy * ny;
+      let tx = rvx - vn * nx;
+      let ty = rvy - vn * ny;
+      const jt = Math.hypot(tx, ty);
+      if (jt > 1e-6) {
+        const maxF = 0.4 * Math.abs(vn) + 0.08;
+        const f = Math.min(jt, maxF) / jt;
+        tx *= f;
+        ty *= f;
+        a.px += tx * wa;
+        a.py += ty * wa;
+        b.px -= tx * wb;
+        b.py -= ty * wb;
+      }
+    }
+  }
+}
+
+// A particle resting on a link's edge: without this, a particle falls
+// between the two corner particles of a box top, so decks slip off pillars
+// and stacked boxes sink through each other's edges. Push the particle
+// out of the capsule around the segment (its own link endpoints skipped).
+function collideSegments(engine) {
+  for (const l of engine.links) {
+    const ax = l.a.x;
+    const ay = l.a.y;
+    const dx = l.b.x - ax;
+    const dy = l.b.y - ay;
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) continue;
+    for (const p of engine.particles) {
+      if (p === l.a || p === l.b || p.inv === 0) continue;
+      let t = ((p.x - ax) * dx + (p.y - ay) * dy) / len2;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + dx * t;
+      const qy = ay + dy * t;
+      const nx = p.x - qx;
+      const ny = p.y - qy;
+      const dist = Math.hypot(nx, ny);
+      const min = p.r + 2;
+      if (dist >= min || dist === 0) continue;
+      // A sleeping particle only moves for a real hit; otherwise the
+      // edge is treated as static and the particle stays frozen.
+      wakeOnHit(p, l.a);
+      wakeOnHit(p, l.b);
+      if (p.body && p.body.sleeping) continue;
+      const push = (min - dist) / dist;
+      p.x += nx * push;
+      p.y += ny * push;
+      // Friction against the edge: damp the particle's velocity along
+      // the edge, relative to the edge's own motion, so things resting
+      // on an edge grip instead of sliding off it.
+      const evx = ((l.a.x - l.a.px) + (l.b.x - l.b.px)) / 2;
+      const evy = ((l.a.y - l.a.py) + (l.b.y - l.b.py)) / 2;
+      const rvx = (p.x - p.px) - evx;
+      const rvy = (p.y - p.py) - evy;
+      const unx = nx / dist;
+      const uny = ny / dist;
+      const vn = rvx * unx + rvy * uny;
+      const ex = dx / Math.sqrt(len2);
+      const ey = dy / Math.sqrt(len2);
+      const vt = rvx * ex + rvy * ey;
+      const f = Math.min(Math.abs(vt), 0.4 * Math.abs(vn) + 0.08);
+      const sgn = vt >= 0 ? 1 : -1;
+      p.px += ex * sgn * f;
+      p.py += ey * sgn * f;
+    }
+  }
+}
+
+// Advance the engine by one substep. Collisions run three passes: a stack
+// of boxes needs the contact corrections to propagate — one pass lets
+// each layer sink a little into the one below, and the tower creeps
+// apart over seconds. Three passes keep the contacts stiff.
+Tumble.stepEngine = function stepEngine(engine, cfg) {
+  integrate(engine, cfg);
+  for (let i = 0; i < cfg.LINK_PASSES; i += 1) solveLinks(engine);
+  collideBounds(engine, cfg);
+  for (let i = 0; i < 3; i += 1) {
+    collideParticles(engine);
+    collideSegments(engine);
+  }
+};

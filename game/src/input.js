@@ -1,134 +1,98 @@
-// Tumbleworks input: pointer and keyboard, translated into world actions.
-// The toolbar and top bar are canvas-drawn, so clicks there are hit-tested
-// against the renderer's layout; everywhere else is the build field.
-import { FIELD, TOOLS } from './config.js';
-import { hitUI } from './render.js';
-import { addBall, addBeam, addBox, addRope, addWheel, addWrecker, bodyAt, loadPreset, particleAt, removeOne } from './world.js';
+// Tumbleworks — mouse, touch and keyboard input: place parts with the
+// toolbar tools, drag loose parts around, and drive the shortcuts.
+var Tumble = (typeof globalThis !== 'undefined' ? globalThis.Tumble : null) || (globalThis.Tumble = {});
 
-function toCanvas(canvas, event) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: ((event.clientX - rect.left) / rect.width) * FIELD.width,
-    y: ((event.clientY - rect.top) / rect.height) * FIELD.height,
-  };
-}
+// game: { world, ui: { tool, paused, toast }, audio, loadScene(id),
+//         shake(), clear(), sceneId } — wired up by main.js.
+Tumble.createInput = function createInput(canvas, game) {
+  const input = { dragStart: null, grabbed: null, grabbedInv: 1 };
 
-/**
- * `api` is the game shell: { state, setTool, control, message }.
- * state holds the world, the current tool and the drag/grab in progress.
- */
-export function createInput(canvas, api) {
-  const state = api.state;
-
-  function pressAt(x, y, button) {
-    const ui = hitUI(x, y);
-    if (ui) {
-      if (ui.type === 'tool') api.setTool(ui.id);
-      else if (ui.type === 'preset') {
-        loadPreset(state.world, ui.id);
-        api.message(`Built a ${ui.id} — now knock it down!`);
-      } else if (ui.type === 'control') api.control(ui.id);
-      return;
-    }
-    if (button === 2) {
-      const body = bodyAt(state.world, x, y, 34);
-      if (body) {
-        removeOne(state.world, body);
-        api.message('Removed a part');
-      }
-      return;
-    }
-    const tool = state.tool;
-    if (tool === 'eraser') {
-      const body = bodyAt(state.world, x, y, 34);
-      if (body) removeOne(state.world, body);
-      return;
-    }
-    if (tool === 'beam' || tool === 'rope') {
-      state.drag = { tool, x1: x, y1: y, x2: x, y2: y };
-      return;
-    }
-    // Try to grab a part first; if nothing is near, spawn the tool's part.
-    const p = particleAt(state.world, x, y, 34);
-    if (p) {
-      state.grab = p;
-      return;
-    }
-    spawn(tool, x, y);
+  function toField(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const sx = Tumble.config.FIELD.width / rect.width;
+    const sy = Tumble.config.FIELD.height / rect.height;
+    return { x: (ev.clientX - rect.left) * sx, y: (ev.clientY - rect.top) * sy };
   }
 
-  function spawn(tool, x, y) {
-    const world = state.world;
-    if (tool === 'ball') addBall(world, x, y, 18, false);
-    else if (tool === 'box') addBox(world, x, y, 62, 46, 0);
-    else if (tool === 'wheel') addWheel(world, x, y, 16);
-    else if (tool === 'wrecker') addWrecker(world, x, 70, x, Math.max(y, 200));
-    api.onSpawn(tool);
+  function placeAt(tool, a, b) {
+    const w = game.world;
+    if (tool === 'beam') Tumble.addBeam(w, a.x, a.y, b.x, b.y);
+    else if (tool === 'box') {
+      const bw = Math.max(24, Math.abs(b.x - a.x));
+      const bh = Math.max(24, Math.abs(b.y - a.y));
+      Tumble.addBox(w, (a.x + b.x) / 2, (a.y + b.y) / 2, bw, bh, 0);
+    } else if (tool === 'ball') Tumble.addBall(w, a.x, a.y, 18, false);
+    else if (tool === 'wheel') Tumble.addWheel(w, a.x, a.y, 16);
+    else if (tool === 'rope') Tumble.addRope(w, a.x, a.y, b.x, b.y, 8);
+    else if (tool === 'pin') Tumble.addPin(w, a.x, a.y);
+    else if (tool === 'wrecker') Tumble.addWrecker(w, a.x, a.y, 200, 26);
+    else if (tool === 'erase') {
+      const body = Tumble.bodyAt(w, a.x, a.y, 30);
+      if (body) Tumble.removeOne(w, body);
+    }
+    game.audio.place();
   }
 
-  function moveAt(x, y) {
-    if (state.drag) {
-      state.drag.x2 = x;
-      state.drag.y2 = y;
-    }
-    if (state.grab) {
-      const p = state.grab;
-      // Drag the particle toward the pointer; the verlet step keeps its momentum.
-      p.x += (x - p.x) * 0.45;
-      p.y += (y - p.y) * 0.45;
-      p.ox = p.x;
-      p.oy = p.y;
-    }
-  }
-
-  function releaseAt(x, y) {
-    if (state.drag) {
-      const d = state.drag;
-      state.drag = null;
-      const len = Math.hypot(d.x2 - d.x1, d.y2 - d.y1);
-      if (len < 24) return; // a tap, not a drag: nothing to build
-      if (d.tool === 'beam') addBeam(state.world, d.x1, d.y1, d.x2, d.y2);
-      else addRope(state.world, d.x1, d.y1, d.x2, d.y2);
-      api.onSpawn(d.tool);
-    }
-    state.grab = null;
-  }
-
-  canvas.addEventListener('pointerdown', (event) => {
-    event.preventDefault();
-    const { x, y } = toCanvas(canvas, event);
-    canvas.setPointerCapture(event.pointerId);
-    pressAt(x, y, event.button);
-  });
-  canvas.addEventListener('pointermove', (event) => {
-    const { x, y } = toCanvas(canvas, event);
-    moveAt(x, y);
-  });
-  canvas.addEventListener('pointerup', (event) => {
-    const { x, y } = toCanvas(canvas, event);
-    releaseAt(x, y);
-  });
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-
-  window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
-    const tool = TOOLS.find((t) => t.key === event.key);
-    if (tool) {
-      api.setTool(tool.id);
+  canvas.addEventListener('pointerdown', function (ev) {
+    if (game.ui.mode !== 'play') return;
+    const p = toField(ev);
+    // Grab a loose part first so parts can be dragged around.
+    const near = Tumble.particleAt(game.world, p.x, p.y, 20);
+    if (near && near.inv !== 0 && game.ui.tool !== 'erase') {
+      input.grabbed = near;
+      input.grabbedInv = near.inv;
+      near.inv = 0;
+      near.x = p.x; near.y = p.y; near.px = p.x; near.py = p.y;
+      canvas.setPointerCapture(ev.pointerId);
       return;
     }
-    if (event.key === ' ') {
-      event.preventDefault();
-      api.control('pause');
-    } else if (event.key === 'c' || event.key === 'C') api.control('clear');
-    else if (event.key === 's' || event.key === 'S') api.control('shake');
-    else if (event.key === 'w' || event.key === 'W') api.control('wind');
-    else if (event.key === 'ArrowLeft') state.world.driving = -1;
-    else if (event.key === 'ArrowRight') state.world.driving = 1;
-  });
-  window.addEventListener('keyup', (event) => {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') state.world.driving = 0;
+    input.dragStart = p;
+    canvas.setPointerCapture(ev.pointerId);
   });
 
-  return { pressAt, moveAt, releaseAt };
-}
+  canvas.addEventListener('pointermove', function (ev) {
+    const p = toField(ev);
+    game.ui.mouse = p;
+    if (input.grabbed) {
+      input.grabbed.x = p.x; input.grabbed.y = p.y;
+      input.grabbed.px = p.x; input.grabbed.py = p.y;
+    }
+  });
+
+  canvas.addEventListener('pointerup', function (ev) {
+    if (input.grabbed) {
+      input.grabbed.inv = input.grabbedInv;
+      input.grabbed = null;
+      return;
+    }
+    if (!input.dragStart) return;
+    const p = toField(ev);
+    const tool = game.ui.tool;
+    const instant = tool === 'ball' || tool === 'wheel' || tool === 'pin' || tool === 'wrecker' || tool === 'erase';
+    if (instant || Math.hypot(p.x - input.dragStart.x, p.y - input.dragStart.y) > 8) {
+      placeAt(tool, input.dragStart, p);
+    }
+    input.dragStart = null;
+  });
+
+  function onKey(ev) {
+    if (game.ui.mode !== 'play' && ev.code !== 'Enter') return;
+    const cfg = Tumble.config;
+    if (ev.code === 'Space') {
+      ev.preventDefault();
+      game.ui.paused = !game.ui.paused;
+    } else if (ev.code === 'KeyS') {
+      game.shake();
+    } else if (ev.code === 'KeyR') {
+      game.loadScene(game.sceneId);
+    } else if (ev.code === 'KeyC') {
+      game.clear();
+    } else if (/^Digit[1-8]$/.test(ev.code)) {
+      const tool = cfg.TOOLS[Number(ev.code.slice(5)) - 1];
+      if (tool) game.ui.tool = tool.id;
+    }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('keydown', onKey);
+
+  return input;
+};

@@ -1,38 +1,54 @@
-# Tumbleworks
+![competition](https://make.fun/badge/best-physics-sandbox-game-20261129-0300.svg)
+![rank](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/rushifapratama/physics-sandbox/rank.svg)
+![reward](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/rushifapratama/physics-sandbox/reward.svg)
 
-[![make.fun · best-physics-sandbox-game-20261129-0300](https://make.fun/badge/best-physics-sandbox-game-20261129-0300.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
-[![rank](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/rushifapratama/physics-sandbox/rank.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
-[![reward](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/rushifapratama/physics-sandbox/reward.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
+# Tumbleworks — a build-and-smash physics sandbox
 
-A build-and-smash physics sandbox. Pick a tool, build towers, bridges,
-domino runs, cars and catapults from beams, boxes, balls, wheels and ropes —
-then knock it all down with a wrecking ball and watch it tumble.
+Build it. Smash it. Watch it tumble.
+
+Tumbleworks is a 2D physics sandbox with a hand-written verlet engine
+(no physics library). Place beams, boxes, balls, wheels, ropes, pins and
+wreckers on the field, then shake the world and watch structures collapse.
+A part is worth **+10**; a structure that rested and then suddenly moves
+fast is a **tumble**, worth **+25**.
 
 ## Play
-
-Serve `game/` with any static server and open it in a desktop browser:
 
 ```sh
 node serve.ts
 # open http://localhost:8080
 ```
 
-No build step, no network requests, no libraries: the physics is a small
-verlet engine written for this game (`game/src/physics.js`).
+Or open `game/index.html` directly in a desktop browser.
 
-## Controls
+- **Tools (keys 1–8):** Beam, Box, Ball, Wheel, Rope, Pin, Wrecker, Erase.
+  Drag to place beams, boxes and ropes; click to drop balls, wheels, pins
+  and wreckers; click a part with Erase to remove it. Drag any loose part
+  to move it around.
+- **Scenes:** Tower, Bridge, Dominoes, Car, Catapult.
+- **Space** pauses, **S** shakes the world, **R** reloads the scene,
+  **C** clears the field.
 
-- **1–8** — pick a tool: Beam, Box, Ball, Wheel, Rope, Pin, Wrecker, Erase
-- **Drag** — draw a beam or rope; **click** — drop a ball, box or wheel
-- **Drag a part** — grab it and throw it around; **right-click** — erase it
-- **Scenes** — one-click Tower, Bridge, Dominoes, Car or Catapult
-- **Space** — pause · **C** — clear · **S** — shake · **W** — wind
-- **← →** — drive the car
+## Layout
 
-Score: +10 per part built, +25 every time a rested structure tumbles.
+- `main.ts` — the entrypoint: copies `game/` and `screenshots/` to the
+  output directory and writes `dossier.json` with `buildDossier` from
+  `vendor/makefun-game.ts`. Run `node main.ts --check` to verify every
+  required file, `node main.ts --summary` for a build report.
+- `serve.ts` — tiny static server for local play.
+- `game/index.html` — the page: toolbar, scene bar, canvas.
+- `game/src/config.js` — field, physics constants, tools, scenes.
+- `game/src/random.js` — seeded RNG so scenes load the same every time.
+- `game/src/physics.js` — the verlet engine: particles, links, collisions.
+- `game/src/world.js` — parts, preset scenes, scoring, tumble detection.
+- `game/src/render.js` — canvas drawing: field, parts, HUD, title screen.
+- `game/src/audio.js` — tiny WebAudio bleeps, no audio files.
+- `game/src/input.js` — mouse, touch and keyboard input.
+- `game/src/main.js` — game controller: boot, loop, toolbar wiring.
+- `screenshots/` — four renders of the game itself (1280×720).
 
 ## Entry
 
-Built for the [make.fun](https://make.fun) bounty
-`best-physics-sandbox-game-20261129-0300`. `main.ts` hands the game in:
-it copies `game/` and `screenshots/` to the output and writes `dossier.json`.
+Made for the Make Fun bounty
+[best-physics-sandbox-game-20261129-0300](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300)
+($100). License: MIT.
