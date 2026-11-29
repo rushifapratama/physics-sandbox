@@ -1,5 +1,5 @@
-// Seeded random numbers (mulberry32) so a screenshot scene and a preset build
-// the same way every time for the same seed, while a fresh game feels new.
+// Seeded random numbers (mulberry32) so a screenshot scene and a preset
+// build the same way every time for the same seed, while a fresh game feels new.
 export function createRandom(seed) {
   let a = seed >>> 0;
   return function next() {

@@ -1,5 +1,6 @@
 // Tumbleworks — a build-and-smash physics sandbox.
-// Shared constants: the field, the physics step, the tools and the presets.
+// One place for the numbers every module shares: the field, the physics
+// step, the toolbar tools and the preset scenes.
 export const FIELD = { width: 1280, height: 720, floor: 640 };
 export const STEP = 1 / 60;
 /** Verlet substeps per 1/60 s frame: smaller steps keep stiff structures stable. */

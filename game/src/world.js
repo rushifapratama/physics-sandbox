@@ -126,8 +126,6 @@ export function addCar(world, x, y) {
   // Rigid links, not soft ones: soft links are springs, and a motor driving
   // spring-mounted wheels is a driven oscillator — the wheels bunch up,
   // the links snap the chassis forward, and the car launches itself.
-  // (0.9 was tried as suspension for the spawn bounce; it did not help,
-  // so the struts stay fully rigid.)
   const rigid = (a, b) => createLink(a, b, 1, false);
   const strutF = rigid(particles[2], front.particles[0]);
   const strutB = rigid(particles[3], back.particles[0]);
@@ -204,14 +202,13 @@ function presetTower(world) {
   const cx = FIELD.width / 2;
   const floor = FIELD.floor;
   // A straight stack of eight identical planks, a Jenga tower, crowned by
-  // a ball. Planks stack: a beam is two particles and one link, exactly
-  // constrained, so a stack of them settles and stays. A stack of
-  // cross-braced boxes does not — the box-on-box contact rocks harder every
-  // step until the stack explodes on its own (see work/dbg9.mjs). Stepped
-  // planks (each shorter than the one below) also grow unstable past six
-  // layers, while identical planks stay put (see work/dbg11.mjs). A beam's
-  // particles are 7 px, so a resting beam's centre sits 7 px above what it
-  // rests on and layers sit 14 px apart for an exact rest.
+  // a ball. A beam is two particles and one link, exactly constrained, so a
+  // stack of them settles and stays. A stack of cross-braced boxes does not
+  // — the box-on-box contact rocks harder every step until the stack
+  // explodes on its own. Stepped planks (each shorter than the one below)
+  // also grow unstable past six layers, while identical planks stay put.
+  // A beam's particles are 7 px, so a resting beam's centre sits 7 px above
+  // what it rests on and layers sit 14 px apart for an exact rest.
   for (let i = 0; i < 8; i += 1) {
     const y = floor - 7 - i * 14;
     addBeam(world, cx - 80, y, cx + 80, y);
